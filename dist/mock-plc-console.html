@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Mock PLC 控制台</title>
+<link rel="stylesheet" href="https://unpkg.com/element-plus/dist/index.css">
+<script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+<script src="https://unpkg.com/element-plus/dist/index.full.min.js"></script>
+<style>
+  body { margin: 0; font-family: 'Microsoft YaHei', sans-serif; background: #f0f2f5; }
+  .header { background: #1f2d3d; color: #fff; padding: 12px 24px; font-size: 18px; font-weight: bold; }
+  .container { padding: 16px; max-width: 1400px; margin: 0 auto; }
+  .panel { background: #fff; border-radius: 6px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+  .panel-title { font-size: 16px; font-weight: bold; margin-bottom: 12px; color: #303133; border-left: 4px solid #409eff; padding-left: 8px; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { border: 1px solid #ebeef5; padding: 8px 12px; text-align: left; font-size: 13px; }
+  th { background: #f5f7fa; color: #909399; font-weight: bold; }
+  .addr { font-family: Consolas, monospace; color: #606266; }
+  .val { font-family: Consolas, monospace; color: #409eff; font-weight: bold; }
+  .tag { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; }
+  .tag-bool { background: #f0f9eb; color: #67c23a; }
+  .tag-int { background: #ecf5ff; color: #409eff; }
+  .tag-string { background: #fdf6ec; color: #e6a23c; }
+  .btn-write { margin-left: 8px; }
+  .footer { text-align: center; color: #909399; font-size: 12px; padding: 16px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="header">🔧 Mock PLC 控制台 — 手动驱动设备信号</div>
+  <div class="container">
+
+    <!-- 基础配置 -->
+    <div class="panel">
+      <div class="panel-title">基础配置</div>
+      <div class="row">
+        <span>WCS 地址：</span>
+        <el-input v-model="baseUrl" style="width: 300px" placeholder="http://localhost:8007/wcs"></el-input>
+        <el-button @click="refreshAll" type="primary">刷新全部</el-button>
+      </div>
+    </div>
+
+    <!-- 物流线站台 -->
+    <div class="panel">
+      <div class="panel-title">🚉 物流线站台（自动计算点位地址）</div>
+      <div class="row">
+        <el-select v-model="selectedStation" placeholder="选择站台" filterable style="width: 300px" @change="loadStationSignals">
+          <el-option v-for="s in stations" :key="s.code" :label="s.code + ' (' + s.name + ')'" :value="s.code">
+            <span>{{ s.code }}</span>
+            <span style="float:right;color:#8492a6;font-size:12px">{{ s.wareCode }} / {{ s.plcIp }}</span>
+          </el-option>
+        </el-select>
+        <el-button @click="presetStationReady" type="success">一键就绪</el-button>
+        <el-button @click="showTrayArriveDialog = true" type="primary">托盘到达</el-button>
+        <el-button @click="presetInReady" type="primary">入库就绪</el-button>
+        <el-button @click="presetTrayLeave" type="warning">托盘离开</el-button>
+        <el-button @click="clearStationSignals" type="danger">一键清零</el-button>
+      </div>
+
+      <!-- 托盘到达对话框 -->
+      <el-dialog v-model="showTrayArriveDialog" title="托盘到达" width="400px">
+        <div class="row">
+          <span>托盘号：</span>
+          <el-input v-model="trayArriveCode" placeholder="如 0240 / PCB0000176" style="width: 200px"></el-input>
+        </div>
+        <div class="row">
+          <span>托盘类型：</span>
+          <el-radio-group v-model="trayArriveType">
+            <el-radio label="big">大托盘</el-radio>
+            <el-radio label="small">小托盘</el-radio>
+          </el-radio-group>
+        </div>
+        <template #footer>
+          <el-button @click="showTrayArriveDialog = false">取消</el-button>
+          <el-button @click="presetTrayArrive" type="primary">确认到达</el-button>
+        </template>
+      </el-dialog>
+      <el-table v-if="stationSignals.length" :data="stationSignals" border size="small">
+        <el-table-column prop="code" label="信号名" width="160"></el-table-column>
+        <el-table-column prop="name" label="说明" width="140"></el-table-column>
+        <el-table-column prop="address" label="地址" width="180">
+          <template #default="scope">
+            <span class="addr">{{ scope.row.address }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="type" label="类型" width="80">
+          <template #default="scope">
+            <span class="tag" :class="'tag-' + scope.row.type.toLowerCase()">{{ scope.row.type }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="当前值" width="120">
+          <template #default="scope">
+            <span class="val">{{ getCurrentValue(stationIp, scope.row.address) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="写入值" width="200">
+          <template #default="scope">
+            <el-input v-model="scope.row.inputValue" size="small" placeholder="值" style="width: 120px">
+              <template #append>
+                <el-button @click="writeSingle(stationIp, scope.row)" class="btn-write">写</el-button>
+              </template>
+            </el-input>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <!-- 堆垛机设备 -->
+    <div class="panel">
+      <div class="panel-title">🏗️ 堆垛机设备（从 device_value 表加载点位）</div>
+      <div class="row">
+        <el-select v-model="selectedDevice" placeholder="选择设备" filterable style="width: 300px" @change="loadDeviceSignals">
+          <el-option v-for="d in devices" :key="d.code" :label="d.code + ' (' + d.name + ')'" :value="d.code">
+            <span>{{ d.code }}</span>
+            <span style="float:right;color:#8492a6;font-size:12px">{{ d.ip }}</span>
+          </el-option>
+        </el-select>
+        <el-button @click="presetCraneReady" type="success">一键就绪</el-button>
+        <el-button @click="presetCraneBusy" type="primary">任务完成</el-button>
+        <el-button @click="presetCraneIdle" type="warning">清零</el-button>
+      </div>
+      <el-table v-if="deviceSignals.length" :data="deviceSignals" border size="small">
+        <el-table-column prop="code" label="信号名" width="160"></el-table-column>
+        <el-table-column prop="name" label="说明" width="140"></el-table-column>
+        <el-table-column prop="address" label="地址" width="200">
+          <template #default="scope">
+            <span class="addr">{{ scope.row.address }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="当前值" width="120">
+          <template #default="scope">
+            <span class="val">{{ getCurrentValue(deviceIp, scope.row.address) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="写入值" width="200">
+          <template #default="scope">
+            <el-input v-model="scope.row.inputValue" size="small" placeholder="值" style="width: 120px">
+              <template #append>
+                <el-button @click="writeSingle(deviceIp, scope.row)" class="btn-write">写</el-button>
+              </template>
+            </el-input>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <!-- 自由写入 -->
+    <div class="panel">
+      <div class="panel-title">✏️ 自由写入任意点位</div>
+      <div class="row">
+        <el-input v-model="manualIp" placeholder="IP，如 10.3.4.106" style="width: 160px"></el-input>
+        <el-input v-model="manualAddress" placeholder="地址，如 DB101.440" style="width: 200px"></el-input>
+        <el-select v-model="manualType" style="width: 100px">
+          <el-option label="BOOL" value="BOOL"></el-option>
+          <el-option label="INT" value="INT"></el-option>
+          <el-option label="STRING" value="STRING"></el-option>
+        </el-select>
+        <el-input v-model="manualValue" placeholder="值，如 true / 74 / ABC123" style="width: 200px"></el-input>
+        <el-button @click="writeManual" type="primary">写入</el-button>
+      </div>
+    </div>
+
+    <!-- 当前所有点位快照 -->
+    <div class="panel">
+      <div class="panel-title">📊 点位快照（按 IP 分组）</div>
+      <div class="row">
+        <el-select v-model="snapshotIp" placeholder="选择 IP" style="width: 200px" @change="loadSnapshot">
+          <el-option v-for="ip in snapshotIps" :key="ip" :label="ip" :value="ip"></el-option>
+        </el-select>
+        <el-button @click="loadSnapshot">刷新</el-button>
+        <el-button @click="clearSnapshot" type="danger">清空此 IP</el-button>
+      </div>
+      <el-table v-if="snapshotData" :data="snapshotRows" border size="small">
+        <el-table-column prop="address" label="地址" width="200">
+          <template #default="scope">
+            <span class="addr">{{ scope.row.address }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="value" label="当前值" width="200">
+          <template #default="scope">
+            <span class="val">{{ scope.row.value }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <div class="footer">Mock PLC Console — 仅用于本地测试，请勿用于生产环境</div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, reactive, onMounted, computed } = Vue;
+const { ElMessage } = ElementPlus;
+
+createApp({
+  setup() {
+    // 自动识别当前域名：当前页面是 http://localhost:70/wcs/mock-plc-console.html
+    // 后端接口是 http://localhost:8007/wcs/mockPlc/...
+    // 把当前端口 70 换成 8007，路径保持 /wcs
+    const currentUrl = window.location.origin;
+    const baseUrl = ref(currentUrl.replace(':70', ':8007') + '/wcs');
+    const stations = ref([]);
+    const devices = ref([]);
+    const selectedStation = ref('');
+    const selectedDevice = ref('');
+    const stationSignals = ref([]);
+    const deviceSignals = ref([]);
+    const stationIp = ref('');
+    const deviceIp = ref('');
+    const manualIp = ref('10.3.4.106');
+    const manualAddress = ref('');
+    const manualType = ref('BOOL');
+    const manualValue = ref('true');
+    const snapshotIp = ref('');
+    const snapshotIps = ref([]);
+    const snapshotData = ref(null);
+    const currentValues = reactive({});
+
+    // 托盘到达对话框
+    const showTrayArriveDialog = ref(false);
+    const trayArriveCode = ref('');
+    const trayArriveType = ref('small');
+
+    const api = (path) => baseUrl.value + '/mockPlc/' + path;
+
+    const loadStations = async () => {
+      try {
+        const res = await fetch(api('stations'));
+        const json = await res.json();
+        stations.value = json.data || [];
+      } catch (e) {
+        ElMessage.error('加载站台列表失败: ' + e.message);
+      }
+    };
+
+    const loadDevices = async () => {
+      try {
+        const res = await fetch(api('devices'));
+        const json = await res.json();
+        devices.value = json.data || [];
+      } catch (e) {
+        ElMessage.error('加载设备列表失败: ' + e.message);
+      }
+    };
+
+    const loadStationSignals = async () => {
+      if (!selectedStation.value) return;
+      try {
+        const wareCode = stations.value.find(s => s.code === selectedStation.value).wareCode;
+        const res = await fetch(api('stationSignals?wareCode=' + wareCode + '&stationCode=' + selectedStation.value));
+        const json = await res.json();
+        stationSignals.value = json.data.signals || [];
+        stationIp.value = json.data.plcIp;
+      } catch (e) {
+        ElMessage.error('加载站台信号失败: ' + e.message);
+      }
+    };
+
+    const loadDeviceSignals = async () => {
+      if (!selectedDevice.value) return;
+      try {
+        const res = await fetch(api('deviceSignals?deviceCode=' + selectedDevice.value));
+        const json = await res.json();
+        deviceSignals.value = json.data.signals || [];
+        deviceIp.value = json.data.ip;
+      } catch (e) {
+        ElMessage.error('加载设备信号失败: ' + e.message);
+      }
+    };
+
+    const getCurrentValue = (ip, address) => {
+      if (!ip || !address) return '-';
+      const key = ip + '|' + address;
+      return currentValues[key] !== undefined ? currentValues[key] : '-';
+    };
+
+    const refreshCurrentValues = async () => {
+      const ips = new Set();
+      if (stationIp.value) ips.add(stationIp.value);
+      if (deviceIp.value) ips.add(deviceIp.value);
+      for (const ip of ips) {
+        try {
+          const res = await fetch(api('snapshot?ip=' + ip));
+          const json = await res.json();
+          const data = json.data || {};
+          for (const [addr, val] of Object.entries(data)) {
+            currentValues[ip + '|' + addr] = val;
+          }
+        } catch (e) {}
+      }
+    };
+
+    const writeSingle = async (ip, signal) => {
+      if (!signal.inputValue) {
+        ElMessage.warning('请输入值');
+        return;
+      }
+      let value = signal.inputValue;
+      if (signal.type === 'BOOL') {
+        value = (value === 'true' || value === '1');
+      } else if (signal.type === 'INT') {
+        value = parseInt(value);
+      }
+      // 带上 type 字段，后端据此判断是否做自动转换（STRING 类型不做自动转换）
+      await writeItems(ip, [{ address: signal.address, value: value, type: signal.type }]);
+      currentValues[ip + '|' + signal.address] = value;
+      ElMessage.success('已写入 ' + signal.address + ' = ' + value);
+    };
+
+    const writeItems = async (ip, items) => {
+      try {
+        await fetch(api('write'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ip: ip, items: items })
+        });
+      } catch (e) {
+        ElMessage.error('写入失败: ' + e.message);
+      }
+    };
+
+    const writeManual = async () => {
+      if (!manualIp.value || !manualAddress.value) {
+        ElMessage.warning('请输入 IP 和地址');
+        return;
+      }
+      let value = manualValue.value;
+      if (manualType.value === 'BOOL') {
+        value = (value === 'true' || value === '1');
+      } else if (manualType.value === 'INT') {
+        value = parseInt(value);
+      }
+      // 带上 type 字段，后端据此判断是否做自动转换（STRING 类型不做自动转换）
+      await writeItems(manualIp.value, [{ address: manualAddress.value, value: value, type: manualType.value }]);
+      currentValues[manualIp.value + '|' + manualAddress.value] = value;
+      ElMessage.success('已写入 ' + manualAddress.value + ' = ' + value);
+    };
+
+    const presetStationReady = async () => {
+      if (!stationIp.value) return;
+      const items = stationSignals.value.map(s => {
+        // 1. 站台编号、扫码器站台号：写入默认值（stationUnitId）
+        if (s.code === 'no' || s.code === 'scanNo') return { address: s.address, value: s.defaultValue };
+        // 2. 自动模式：true
+        if (s.code === 'bAutoMode') return { address: s.address, value: true };
+        // 3. 出库就绪：true（默认出库站台就绪）
+        if (s.code === 'bStaOutReady') return { address: s.address, value: true };
+        // 4. 其他 BOOL 类型：false（包括 bTrayDet、bBcrReadOk、bStaInReady、bAlarmMode、bTypeBigRequest、bTypeSmallRequest）
+        if (s.type === 'BOOL') return { address: s.address, value: false };
+        return null;
+      }).filter(Boolean);
+      await writeItems(stationIp.value, items);
+      await refreshCurrentValues();
+      ElMessage.success('站台就绪信号已写入（自动模式=true，出库就绪=true，其他BOOL=false）');
+    };
+
+    const clearStationSignals = async () => {
+      if (!stationIp.value) return;
+      const items = stationSignals.value.map(s => {
+        if (s.code === 'bTrayDet' || s.code === 'bBcrReadOk' || s.code === 'bStaInReady' || s.code === 'bStaOutReady') return { address: s.address, value: false };
+        return null;
+      }).filter(Boolean);
+      await writeItems(stationIp.value, items);
+      await refreshCurrentValues();
+      ElMessage.success('站台信号已清零');
+    };
+
+    // 入库就绪：bStaInReady = true
+    const presetInReady = async () => {
+      if (!stationIp.value) return;
+      const inReadySignal = stationSignals.value.find(s => s.code === 'bStaInReady');
+      if (inReadySignal) {
+        await writeItems(stationIp.value, [{ address: inReadySignal.address, value: true }]);
+        await refreshCurrentValues();
+        ElMessage.success('入库就绪已启用');
+      }
+    };
+
+    // 托盘到达：写入托盘号、托盘类型、托盘到达=true、扫码成功=true
+    const presetTrayArrive = async () => {
+      if (!stationIp.value || !trayArriveCode.value) {
+        ElMessage.warning('请输入托盘号');
+        return;
+      }
+      const items = [];
+      // 1. 写入扫码内容（scanCode）
+      const scanCodeSignal = stationSignals.value.find(s => s.code === 'scanCode');
+      if (scanCodeSignal) {
+        // 指定 type=STRING：避免后端把纯数字托盘码（如 "0010"）自动转成 Short(10)，
+        // 否则业务代码从 PLC 读取 scanCode 时按 String 强转会抛 ClassCastException，
+        // 且托盘码会丢失前导零（0010 -> 10）。
+        items.push({ address: scanCodeSignal.address, value: trayArriveCode.value, type: 'STRING' });
+      }
+      // 2. 写入托盘类型（大托盘/小托盘请求）
+      const bigRequestSignal = stationSignals.value.find(s => s.code === 'bTypeBigRequest');
+      const smallRequestSignal = stationSignals.value.find(s => s.code === 'bTypeSmallRequest');
+      if (trayArriveType.value === 'big' && bigRequestSignal) {
+        items.push({ address: bigRequestSignal.address, value: true });
+      }
+      if (trayArriveType.value === 'small' && smallRequestSignal) {
+        items.push({ address: smallRequestSignal.address, value: true });
+      }
+      // 3. 托盘到达 = true
+      const trayDetSignal = stationSignals.value.find(s => s.code === 'bTrayDet');
+      if (trayDetSignal) {
+        items.push({ address: trayDetSignal.address, value: true });
+      }
+      // 4. 扫码成功 = true
+      const bcrReadOkSignal = stationSignals.value.find(s => s.code === 'bBcrReadOk');
+      if (bcrReadOkSignal) {
+        items.push({ address: bcrReadOkSignal.address, value: true });
+      }
+      // 5. 出库就绪 = false（托盘到达时禁用出库）
+      const outReadySignal = stationSignals.value.find(s => s.code === 'bStaOutReady');
+      if (outReadySignal) {
+        items.push({ address: outReadySignal.address, value: false });
+      }
+      await writeItems(stationIp.value, items);
+      await refreshCurrentValues();
+      showTrayArriveDialog.value = false;
+      ElMessage.success(`托盘 ${trayArriveCode.value} 到达（${trayArriveType.value === 'big' ? '大托盘' : '小托盘'}）`);
+    };
+
+    // 托盘离开：清除托盘到达、扫码成功、托盘类型请求，同时入库就绪改为 false
+    const presetTrayLeave = async () => {
+      if (!stationIp.value) return;
+      const items = stationSignals.value.map(s => {
+        if (s.code === 'bTrayDet' || s.code === 'bBcrReadOk' || s.code === 'bTypeBigRequest' || s.code === 'bTypeSmallRequest' || s.code === 'bStaInReady') {
+          return { address: s.address, value: false };
+        }
+        return null;
+      }).filter(Boolean);
+      await writeItems(stationIp.value, items);
+      await refreshCurrentValues();
+      ElMessage.success('托盘已离开，信号已清除');
+    };
+
+    const presetCraneReady = async () => {
+      if (!deviceIp.value) return;
+      const items = deviceSignals.value.map(s => {
+        if (s.code === 'OnlineMode' || s.code === 'JobReady') return { address: s.address, value: true };
+        if (s.code === 'AlarmMode' || s.code === 'JobBusy' || s.code === 'JobOrder' || s.code === 'JobComplete' || s.code === 'JobFromComplete' || s.code === 'JobToComplete') return { address: s.address, value: false };
+        return null;
+      }).filter(Boolean);
+      await writeItems(deviceIp.value, items);
+      await refreshCurrentValues();
+      ElMessage.success('堆垛机就绪信号已写入');
+    };
+
+    const presetCraneBusy = async () => {
+      if (!deviceIp.value) return;
+      const items = deviceSignals.value.map(s => {
+        if (s.code === 'JobBusy' || s.code === 'JobComplete' || s.code === 'JobFromComplete' || s.code === 'JobToComplete') return { address: s.address, value: true };
+        return null;
+      }).filter(Boolean);
+      await writeItems(deviceIp.value, items);
+      await refreshCurrentValues();
+      ElMessage.success('堆垛机任务完成信号已写入');
+    };
+
+    const presetCraneIdle = async () => {
+      if (!deviceIp.value) return;
+      const items = deviceSignals.value.map(s => {
+        if (s.code === 'JobBusy' || s.code === 'JobComplete' || s.code === 'JobFromComplete' || s.code === 'JobToComplete') return { address: s.address, value: false };
+        return null;
+      }).filter(Boolean);
+      await writeItems(deviceIp.value, items);
+      await refreshCurrentValues();
+      ElMessage.success('堆垛机信号已清零');
+    };
+
+    const loadSnapshot = async () => {
+      if (!snapshotIp.value) return;
+      try {
+        const res = await fetch(api('snapshot?ip=' + snapshotIp.value));
+        const json = await res.json();
+        snapshotData.value = json.data || {};
+      } catch (e) {
+        ElMessage.error('加载快照失败: ' + e.message);
+      }
+    };
+
+    const clearSnapshot = async () => {
+      if (!snapshotIp.value) return;
+      try {
+        await fetch(api('clear?ip=' + snapshotIp.value), { method: 'POST' });
+        ElMessage.success('已清空 ' + snapshotIp.value);
+        await loadSnapshot();
+      } catch (e) {
+        ElMessage.error('清空失败: ' + e.message);
+      }
+    };
+
+    const refreshAll = async () => {
+      await loadStations();
+      await loadDevices();
+      await refreshCurrentValues();
+      ElMessage.success('已刷新');
+    };
+
+    onMounted(async () => {
+      // 先检查 Mock 开关状态
+      try {
+        const res = await fetch(api('status'));
+        const json = await res.json();
+        if (!json.data.mockEnabled) {
+          ElMessage.error('⚠️ Mock PLC 未启用！请在 application.yml 中设置 wcs.plc.mock=true');
+          // 显示警告遮罩，阻止操作
+          document.body.style.pointerEvents = 'none';
+          setTimeout(() => {
+            alert('Mock PLC 未启用！\n\n请在 application.yml 中设置：\nwcs:\n  plc:\n    mock: true\n\n然后重启 WCS 服务。');
+          }, 500);
+          return;
+        }
+      } catch (e) {
+        ElMessage.error('无法连接到 WCS 服务，请确认 WCS 已启动');
+        return;
+      }
+      await refreshAll();
+    });
+
+    const snapshotRows = computed(() => {
+      if (!snapshotData.value) return [];
+      return Object.entries(snapshotData.value).map(([address, value]) => ({ address, value }));
+    });
+
+    return {
+      baseUrl, stations, devices, selectedStation, selectedDevice,
+      stationSignals, deviceSignals, stationIp, deviceIp,
+      manualIp, manualAddress, manualType, manualValue,
+      snapshotIp, snapshotIps, snapshotData, snapshotRows,
+      showTrayArriveDialog, trayArriveCode, trayArriveType,
+      loadStations, loadDevices, loadStationSignals, loadDeviceSignals,
+      getCurrentValue, writeSingle, writeManual,
+      presetStationReady, presetInReady, clearStationSignals,
+      presetTrayArrive, presetTrayLeave,
+      presetCraneReady, presetCraneBusy, presetCraneIdle,
+      loadSnapshot, clearSnapshot, refreshAll
+    };
+  }
+}).use(ElementPlus).mount('#app');
+</script>
+</body>
+</html>
