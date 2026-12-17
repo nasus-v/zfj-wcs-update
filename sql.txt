@@ -1,7 +1,4 @@
 ```
-UPDATE position_info SET type = 'p1_unpack_work'
-WHERE ware_code = 'P1' AND code IN ('P1-25', 'P1-37');
-
-UPDATE position_info SET type = 'p1_palletize'
-WHERE ware_code = 'P1' AND code IN ('P1-38', 'P1-45');
+ALTER TABLE deer_wcs_xj.rcs_tsj 
+ADD COLUMN online tinyint(1) DEFAULT 1 COMMENT '是否在线 1=在线 0=离线' AFTER load_status;
 ```
