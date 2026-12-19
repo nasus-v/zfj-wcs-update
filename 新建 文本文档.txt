@@ -1,0 +1,3 @@
+curl.exe -X POST "http://<WMS地址>/xjWcs/api/palletSplitComplete" ^
+  -H "Content-Type: application/json" ^
+  -d "\"CSW010011856\""
