@@ -1,4 +1,12 @@
-curl.exe -X POST "http://<WMS地址>/xjWcs/api/palletSplitComplete" ^
-  -H "Content-Type: application/json" ^
-  -H "x-api-key: <密钥>" ^
-  -d "\"CSW010011856\""
+-- 1. 新增执行器：路径规划（始终规避有货库位，对应方法2）
+INSERT INTO handle
+    (group_id, group_name, class_name, method_name, code, name, type, handle_type,
+     create_time, create_user_id, create_user_name, is_delete, version)
+VALUES
+    (22, '四向车', 'RcsMainHandel', 'pathPlanningAvoidInv', 'RcsMainHandel-pathPlanningAvoidInv',
+     '路径规划(始终规避有货库位)', 0, 1, NOW(), 1, 'admin', 0, 0);
+
+-- 2. 校验执行器已生成（记下返回的 id）
+SELECT id, group_id, group_name, class_name, method_name, code, name, type, handle_type
+FROM handle
+WHERE class_name = 'RcsMainHandel' AND method_name = 'pathPlanningAvoidInv' AND is_delete = 0;
